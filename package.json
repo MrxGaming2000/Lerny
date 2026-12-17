@@ -1,0 +1,18 @@
+{
+  "name": "lerny",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test test/learning-app.test.js"
+  },
+  "dependencies": {
+    "argon2": "^0.45.3",
+    "express": "^4.18.2",
+    "express-rate-limit": "^7.1.5",
+    "multer": "^1.4.5-lts.1",
+    "mysql2": "^3.2.5",
+    "node-fetch": "^2.7.0",
+    "web-push": "^3.6.7"
+  }
+}

@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10131f">
+  <title>Offline-Karteikarten · Lernapp</title>
+  <style>
+    :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f5f6ff; background: #10131f; --muted: #a5abc0; --mint: #a2f5d5; }
+    * { box-sizing: border-box; }
+    body { max-width: 760px; min-height: 100vh; padding: 24px; margin: auto; }
+    a { color: var(--mint); }
+    button { min-height: 44px; padding: 9px 14px; border: 1px solid #ffffff24; border-radius: 12px; color: inherit; background: #ffffff10; font: inherit; cursor: pointer; }
+    button:focus-visible, a:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+    .panel { padding: clamp(18px, 5vw, 30px); border: 1px solid #ffffff22; border-radius: 20px; background: #ffffff09; }
+    .muted { color: var(--muted); line-height: 1.5; }
+    .sets { display: grid; gap: 10px; padding: 0; list-style: none; }
+    .sets button { display: grid; width: 100%; gap: 4px; text-align: left; }
+    .sets span { color: var(--muted); font-size: .85rem; }
+    .card { display: grid; min-height: 220px; place-content: center; gap: 16px; padding: 26px; margin: 20px 0; border: 1px solid #a2f5d544; border-radius: 18px; background: #a2f5d50b; text-align: center; cursor: pointer; }
+    .card-label { color: var(--mint); font-size: .78rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+    .card-content { margin: 0; font-size: clamp(1.2rem, 4vw, 1.75rem); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+    .error { color: #ffb4bf; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <p><a href="/lernapp/">← Zur Lernapp</a></p>
+  <main>
+    <section id="library" class="panel">
+      <h1>Offline-Karteikarten</h1>
+      <p class="muted">Lernsets, die du auf diesem Gerät online geöffnet hast, sind hier ohne Internet verfügbar. Die Karten bleiben lokal auf diesem Gerät und werden beim Abmelden aus dem Offline-Speicher entfernt.</p>
+      <p id="offline-error" class="error" role="status"></p>
+      <ul id="offline-sets" class="sets"></ul>
+      <button id="clear-offline" type="button">Offline-Karten von diesem Gerät löschen</button>
+    </section>
+    <section id="practice" class="panel" hidden>
+      <div class="actions"><button id="back-to-library" type="button">← Alle Stapel</button></div>
+      <h1 id="set-title"></h1>
+      <p id="card-progress" class="muted" aria-live="polite"></p>
+      <button id="flashcard" class="card" type="button" aria-label="Karte umdrehen">
+        <span id="card-label" class="card-label">Frage</span>
+        <span id="card-content" class="card-content"></span>
+      </button>
+      <div class="actions">
+        <button id="previous-card" type="button">← Zurück</button>
+        <button id="flip-card" type="button">Antwort zeigen</button>
+        <button id="next-card" type="button">Weiter →</button>
+      </div>
+    </section>
+  </main>
+  <script>
+    const databaseName = 'lernapp-offline';
+    let activeSet;
+    let cardIndex = 0;
+    let flipped = false;
+
+    function showError(message) {
+      document.querySelector('#offline-error').textContent = message;
+    }
+
+    function openDatabase() {
+      return new Promise((resolve, reject) => {
+        const databaseRequest = indexedDB.open(databaseName, 1);
+        databaseRequest.onupgradeneeded = () => {
+          if (!databaseRequest.result.objectStoreNames.contains('sets')) {
+            databaseRequest.result.createObjectStore('sets', { keyPath: 'id' });
+          }
+        };
+        databaseRequest.onsuccess = () => resolve(databaseRequest.result);
+        databaseRequest.onerror = () => reject(databaseRequest.error || new Error('Offline-Speicher konnte nicht geöffnet werden.'));
+      });
+    }
+
+    async function readAllSets() {
+      const database = await openDatabase();
+      try {
+        return await new Promise((resolve, reject) => {
+          const request = database.transaction('sets', 'readonly').objectStore('sets').getAll();
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error || new Error('Offline-Karten konnten nicht geladen werden.'));
+        });
+      } finally {
+        database.close();
+      }
+    }
+
+    function showCard() {
+      if (!activeSet) return;
+      const card = activeSet.cards[cardIndex];
+      document.querySelector('#card-label').textContent = flipped ? 'Antwort' : 'Frage';
+      document.querySelector('#card-content').textContent = flipped ? card.rueckseite : card.vorderseite;
+      document.querySelector('#card-progress').textContent = `Karte ${cardIndex + 1} von ${activeSet.cards.length} · Tippe auf die Karte, um sie umzudrehen`;
+      document.querySelector('#previous-card').disabled = cardIndex === 0;
+      document.querySelector('#next-card').disabled = cardIndex === activeSet.cards.length - 1;
+      document.querySelector('#flip-card').textContent = flipped ? 'Frage zeigen' : 'Antwort zeigen';
+    }
+
+    function startSet(set) {
+      activeSet = set;
+      cardIndex = 0;
+      flipped = false;
+      document.querySelector('#library').hidden = true;
+      document.querySelector('#practice').hidden = false;
+      document.querySelector('#set-title').textContent = set.title;
+      showCard();
+    }
+
+    async function renderLibrary() {
+      try {
+        const sets = await readAllSets();
+        const list = document.querySelector('#offline-sets');
+        list.replaceChildren();
+        if (!sets.length) {
+          const empty = document.createElement('li');
+          empty.className = 'muted';
+          empty.textContent = 'Noch keine Karten gespeichert. Öffne Lernsets online, während du angemeldet bist, um sie offline verfügbar zu machen.';
+          list.append(empty);
+        }
+        for (const set of sets.sort((left, right) => left.title.localeCompare(right.title, 'de'))) {
+          const item = document.createElement('li');
+          const button = document.createElement('button');
+          const title = document.createElement('strong');
+          title.textContent = set.title;
+          const details = document.createElement('span');
+          details.textContent = `${set.subject ? `${set.subject} · ` : ''}${set.cards.length} Karten`;
+          button.append(title, details);
+          button.addEventListener('click', () => startSet(set));
+          item.append(button);
+          list.append(item);
+        }
+      } catch (error) {
+        showError(error.message);
+      }
+    }
+
+    document.querySelector('#flashcard').addEventListener('click', () => { flipped = !flipped; showCard(); });
+    document.querySelector('#flip-card').addEventListener('click', () => { flipped = !flipped; showCard(); });
+    document.querySelector('#previous-card').addEventListener('click', () => { cardIndex = Math.max(0, cardIndex - 1); flipped = false; showCard(); });
+    document.querySelector('#next-card').addEventListener('click', () => { cardIndex = Math.min(activeSet.cards.length - 1, cardIndex + 1); flipped = false; showCard(); });
+    document.querySelector('#back-to-library').addEventListener('click', () => {
+      document.querySelector('#practice').hidden = true;
+      document.querySelector('#library').hidden = false;
+    });
+    document.querySelector('#clear-offline').addEventListener('click', async () => {
+      try {
+        const db = await openDatabase();
+        await new Promise((resolve, reject) => {
+          const transaction = db.transaction('sets', 'readwrite');
+          transaction.objectStore('sets').clear();
+          transaction.oncomplete = resolve;
+          transaction.onerror = () => reject(transaction.error || new Error('Offline-Karten konnten nicht gelöscht werden.'));
+          transaction.onabort = () => reject(transaction.error || new Error('Löschen wurde abgebrochen.'));
+        });
+        db.close();
+        await renderLibrary();
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+    void renderLibrary();
+  </script>
+</body>
+</html>
